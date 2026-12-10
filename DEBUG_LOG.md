@@ -150,3 +150,60 @@ python eval/run_eval.py --base-url http://127.0.0.1:8000 \
      后确认根因在 tokenizer，调权重没有意义。
 - 判断依据：每一条都以“独立重算结果 / 接口原始输出 / 基线可复现的红色测试”
   为准，没有只凭 AI 的解释下结论。
+
+---
+
+## 10. 第二轮：金额为 0 的明细被当成有效销售行
+
+| 项 | 内容 |
+|---|---|
+| 现象 | 构造的数据里混入 `0.00`、`¥0.00`、`0` 三笔金额为 0 的明细后，`valid_sales_rows`、汇总的 `orders`/`qty` 都被抬高；只有这类明细的日期在 `/api/metrics/daily` 里 `orders > 0`、`aov = 0`，而契约要求 `orders = 0`、`aov = null`。 |
+| 假设 | 金额解析只区分“空/坏/可解析”，0 被当成正常金额保留了下来。KB-001 §4 明确“销售行 amount > 0、退款行 amount < 0”，0 既不是销售也不是退款，问题应在清洗阶段。 |
+| 验证 | 自己建了一个临时 `pos.db`：3 笔 0 金额（三种写法）+ 1 笔 10 元销售 + 1 笔 -5 元退款，调用 `build_clean_db`。修复前 `kept_rows=5`、`valid_sales_rows=5`、`orders=4`、`qty=6`；修复后 `kept_rows=2`、`orders=1`、`qty=0`，只有 0 金额明细的那天 `orders=0`、`aov=null`。用例见 `test_zero_amount_rows_are_not_valid`。 |
+| 根因 | [cleaning.py](starter/kbqa/cleaning.py#L122-L133)：金额解析成功后没有检查 `cents == 0`，0 元行被原样写进 `sales_clean`，后续所有汇总都把它当成销售行。 |
+| 修复 | commit `a5b7f66`：清洗时把 `cents == 0` 的行单独计入 `2_zero_amount` 并剔除。这样 `valid_sales_rows`、汇总、逐日指标都从同一张干净表出发，不需要在每个 SQL 里重复过滤。 |
+| 回归测试 | `test_zero_amount_rows_are_not_valid`。修复前在构造数据上失败：`AssertionError: assert 5 == 2`（`kept_rows`）。 |
+
+---
+
+## 11. 第二轮：doc_id 取了文件头，而不是文件名编号
+
+| 项 | 内容 |
+|---|---|
+| 现象 | 文件名是 `KB-074_...md`、YAML 头里写 `doc_id: KB-047` 时，`/api/retrieve` 返回的 `doc_id` 是 `KB-047`，而契约 §0 要求返回 `KB-074`。 |
+| 假设 | 加载器优先信了文件头里的 `doc_id`。契约开头就写明“`doc_id` 指知识库文件名开头的编号”，所以文件头只能当参考。 |
+| 验证 | 临时目录里构造 `KB-074_通知.md`，文件头故意写 `doc_id: KB-047`，调用 `load_knowledge_base`。修复前返回 `['KB-047']`，修复后返回 `['KB-074']`。用例见 `test_doc_id_comes_from_filename_not_front_matter`。 |
+| 根因 | [loader.py](starter/kbqa/loader.py#L240-L251)：`doc_id = meta.get("doc_id") or 文件名编号`，把文件头放在第一位。 |
+| 修复 | commit `22b3114`：始终取文件名开头的编号；文件头与文件名冲突时保留文件名编号，并写一条告警，方便发现归档错误。 |
+| 回归测试 | `test_doc_id_comes_from_filename_not_front_matter`。修复前：`AssertionError: assert ['KB-047'] == ['KB-074']`。 |
+
+---
+
+## 12. 第二轮：检索没有按“当时有效”的版本选
+
+| 项 | 内容 |
+|---|---|
+| 现象 | 问“2026年5月的时候外卖订单的退款期限是多久”，前 5 条没有 KB-012；问“2026年6月的时候充500送多少”，没有 KB-010；把 KB-013 改成已废止、再加一版新政策后，问“今年7月的时候…”没有 KB-013。 |
+| 假设 | `Retriever` 已经会用 `effective_from`/`superseded_by` 过滤，但 `/api/retrieve` 没有规划器，`as_of` 永远取系统今天，于是“当时有效”的旧版本在今天就都被判为已废止。 |
+| 验证 | 构造了一个临时知识库：KB-101（2025-10-01 生效，被 KB-102 取代）、KB-102（2026-06-15 生效，被 KB-103 取代）、KB-103（2026-09-01 生效）。修复前问五月只返回 KB-103；修复后五月返回 KB-101、七月返回 KB-102、现在返回 KB-103。又复制了一份真实知识库做验证：把 KB-013 标为已废止并新增 KB-075（2026-09-01 生效；KB-014 已被员工餐制度占用），问七月返回 KB-013，问现在返回 KB-075。用例见 `test_retrieval_selects_version_effective_at_asked_date`。 |
+| 根因 | [retriever.py](starter/kbqa/retriever.py#L241-L255)：`search()` 的 `as_of` 缺省直接取 `self.today`，`historical` 只认“以前/旧口径”等词，完全不解析问句里的“2026年5月/今年7月”。 |
+| 修复 | commit `31fd7da`：用 `parse_time` 从问句解析过去时间点，作为 `as_of`；明确给了过去日期时不再整体放开“已废止”，而是只保留该时点已生效、且尚未被取代的版本。只给年份（“2025年的时候”）时取该年最后一天。没有具体日期的旧口径问法保持原有行为。 |
+| 回归测试 | `test_retrieval_selects_version_effective_at_asked_date`。修复前：`assert 'KB-101' in ['KB-103']` 失败；另外两个日期断言也失败。 |
+
+---
+
+## 13. 第二轮验证
+
+- 回归测试与原有测试：
+  ```bash
+  cd starter
+  python -m pytest tests -q
+  # 28 passed（原有 25 个 + 第二轮新增 3 个）
+  ```
+- 公开评测仍为 **22.00 / 22.00**，第一轮行为没有回归。
+- 用真实知识库走 HTTP 复核（请求体按 UTF-8 发送）：
+  - “2026年5月的时候外卖订单的退款期限是多久” → 第 1 条 KB-012；
+  - “2026年6月的时候充500送多少” → 前 5 条含 KB-010；
+  - “现在外卖订单多久内可以退款” → 第 1 条 KB-013。
+- 模拟“KB-013 已废止 + 新版本”：复制知识库到临时目录，新增 KB-075（2026-09-01 生效）并把 KB-013 的 `superseded_by` 指向它；问“今年7月的时候…” → 第 1 条 KB-013，问“现在…” → 第 1 条 KB-075。
+- 没有修改 `eval/`、`data/`、`knowledge_base/` 中的任何文件；所有构造数据与模拟知识库都在仓库外的临时目录。
