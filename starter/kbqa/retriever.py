@@ -10,6 +10,7 @@ from typing import Optional
 from .entities import wants_historical
 from .index import BM25Index, load_index
 from .sanitize import sanitize
+from .timeparse import parse_time
 from .tokenizer import content_tokens, tokenize
 
 ALIAS_WEIGHT = 0.6
@@ -237,10 +238,21 @@ class Retriever:
         numeric: bool = False,
         historical: Optional[bool] = None,
     ) -> SearchResult:
-        as_of = as_of or self.today
+        # 问句里给了过去的时间，就按那个时点判断哪一版有效。
+        # `/api/retrieve` 没有规划器，这一步只能在检索层做；
+        # 规划器显式传了 as_of 的，以调用方为准。
+        spec = parse_time(query, self.today)
+        past_as_of = spec.as_of if spec.windows else None
+        if past_as_of is None and spec.year and spec.year < self.today.year:
+            # “2025 年的时候”这种只给年份、没给月份的问法，取该年最后一天。
+            past_as_of = date(spec.year, 12, 31)
+        dated = past_as_of is not None and past_as_of < self.today
+        if as_of is None:
+            as_of = past_as_of if dated else self.today
         if historical is None:
-            # `/api/retrieve` 没有规划器，问句里的“旧口径/以前”只能在这里认。
-            historical = wants_historical(query)
+            # 有明确日期时按 as-of 选版本；只有“以前/旧口径”这类没给日期的问法，
+            # 才整体解除“已废止”过滤。
+            historical = (not dated) and wants_historical(query)
         allowed: set[int] = set()
         filtered: list[dict] = []
         excluded: set[str] = set()
