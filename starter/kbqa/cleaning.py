@@ -22,6 +22,7 @@ _CURRENCY = str.maketrans("", "", "¥￥ \t　")
 REMOVAL_REASONS = (
     "1_unparseable_date",
     "2_empty_amount",
+    "2_zero_amount",
     "3_qty_le_zero",
     "4_store_not_in_stores",
     "5_product_not_in_products",
@@ -124,6 +125,11 @@ def clean_rows(
             report.removed["2_empty_amount"] += 1
             if status == "bad":
                 report.note_unparseable_amount += 1
+            continue
+        # KB-001 §4：销售行是 amount > 0，退款行是 amount < 0。
+        # 金额为 0 的行既不是销售也不是退款，不能算进有效明细、订单或销量。
+        if cents == 0:
+            report.removed["2_zero_amount"] += 1
             continue
         qty = parse_qty(row["qty"])
         if qty is None or qty <= 0:
