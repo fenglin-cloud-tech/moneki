@@ -14,7 +14,8 @@ from typing import Optional
 SUPPORTED_SUFFIXES = {".md", ".markdown", ".txt", ".html", ".htm"}
 
 #: 文件名开头的编号就是 doc_id，与文件格式无关（契约 §0）。
-_DOC_ID = re.compile(r"^(KB-\d+)")
+#: 文件头里的 doc_id 只作参考；两者冲突时以文件名为准。
+_DOC_ID = re.compile(r"^(KB-\d+)", re.IGNORECASE)
 _FRONT_MATTER = re.compile(r"^---\s*\n(.*?)\n---\s*\n?", re.S)
 _STORE_CODE = re.compile(r"\bS\d{2}\b")
 
@@ -238,9 +239,16 @@ def load_document(path: Path) -> Optional[Document]:
         meta = {"title": html_title.split("-")[0].strip() or html_title}
 
     match = _DOC_ID.match(path.name)
-    doc_id = str(meta.get("doc_id") or (match.group(1) if match else "")).strip()
+    doc_id = match.group(1).upper() if match else ""
     if not doc_id:
         return None
+    declared_id = str(meta.get("doc_id") or "").strip()
+    if declared_id and declared_id.upper() != doc_id:
+        # 契约 §0：doc_id 指文件名开头的编号。文件头写错了也不能改答案的出处。
+        warnings.append(
+            "%s：文件头 doc_id=%s 与文件名编号不一致，按文件名使用 %s"
+            % (path.name, declared_id, doc_id)
+        )
 
     declared = meta.get("stores")
     stores = declared or _sorted_unique(_STORE_CODE.findall(text))
