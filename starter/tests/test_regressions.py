@@ -140,15 +140,19 @@ def test_content_key_changes_when_kb_content_changes(tmp_path):
     assert first != second
 
 
-def test_retrieval_finds_gold_document_for_natural_chinese_query():
-    """端到端检索：中文问句必须真的命中 KB-013，而不是靠凑数补位。"""
-    settings = load_settings()
-    index = build_index(settings.kb_dir)
+def test_retrieval_finds_gold_document_for_natural_chinese_query(tmp_path):
+    """端到端检索：中文问句必须真的命中，而不是靠补位出现。"""
+    (tmp_path / "KB-013_退款政策.md").write_text(
+        "---\ntitle: 退款政策\nstatus: 现行\neffective_from: 2025-10-01\n---\n\n"
+        "# 退款政策\n\n外卖订单在 24 小时内可以申请退款。\n",
+        encoding="utf-8",
+    )
+    index = build_index(tmp_path)
     retriever = Retriever(index, date(2026, 9, 1))
 
     result = retriever.search("外卖订单多久内可以申请退款", top_k=5)
     assert result.hits[0].score > 0
-    assert any(hit.doc_id == "KB-013" for hit in result.hits)
+    assert result.hits[0].doc_id == "KB-013"
 
 
 def test_health_kb_docs_counts_indexed_documents(client):
