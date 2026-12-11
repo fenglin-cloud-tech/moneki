@@ -25,6 +25,9 @@ python eval/run_eval.py --base-url http://127.0.0.1:8000 \
 即使文档已经正确进索引，检索分数也全是 0；缓存键不感知知识库时，
 即使修好加载与切块，服务仍会继续读仓库里那份旧索引。
 
+> 说明：第一轮条目里的文件行号指基线提交 `3af4d5c`；行号在修复后会位移，
+> 链接打开的是当前文件。第二轮条目使用修复后的行号。
+
 ---
 
 ## 1. 清洗：重复行按 `order_id` 去重，误删合法多行订单
@@ -62,7 +65,7 @@ python eval/run_eval.py --base-url http://127.0.0.1:8000 \
 | 验证 | `POST /api/retrieve {"query":"外卖订单多久内可以申请退款","top_k":5}` 返回的 5 条 `score` 均为 0.0；`tokenize("外卖订单")` 返回 `["外卖订单"]`。中文没有空格，整句成了一个 token，索引里不可能有同样的整句 token。仓库注释里也多次提到“二元组”“单个汉字在二元组索引里不会出现”。 |
 | 根因 | [tokenizer.py](starter/kbqa/tokenizer.py#L20-L22)：`return normalise(text).split()`。 |
 | 修复 | commit `a9e1dba`：连续汉字切相邻二元组（单字保留单字），英文/数字保留整词；升级 `TOKENIZER_VERSION`。 |
-| 回归测试 | `test_cjk_tokenizer_emits_bigrams`（基线：`['外卖订单'] != ['外卖','卖订','订单']`）与 `test_retrieval_finds_gold_document_for_natural_chinese_query`（基线：第一名 `score == 0.0`，且 KB-013 不在结果里）。 |
+| 回归测试 | `test_cjk_tokenizer_emits_bigrams`（基线：`['外卖订单'] != ['外卖','卖订','订单']`）与 `test_retrieval_finds_gold_document_for_natural_chinese_query`（临时 KB-013 上，基线第一名 `score == 0.0`，只能靠补位出现，断言 `score > 0` 失败）。 |
 
 ---
 
@@ -207,3 +210,18 @@ python eval/run_eval.py --base-url http://127.0.0.1:8000 \
   - “现在外卖订单多久内可以退款” → 第 1 条 KB-013。
 - 模拟“KB-013 已废止 + 新版本”：复制知识库到临时目录，新增 KB-075（2026-09-01 生效）并把 KB-013 的 `superseded_by` 指向它；问“今年7月的时候…” → 第 1 条 KB-013，问“现在…” → 第 1 条 KB-075。
 - 没有修改 `eval/`、`data/`、`knowledge_base/` 中的任何文件；所有构造数据与模拟知识库都在仓库外的临时目录。
+
+---
+
+## 14. 提交后审计
+
+- 检查结果：`git status` 干净；远端 `main` 与本地 HEAD 一致；`eval/`、`data/`、`knowledge_base/` 相对基线无 diff；`pytest` 28 passed；公开评测 22.00 / 22.00；重建索引后缓存无额外差异。
+- 本次审计修复：
+  1. 索引缓存版本没有覆盖 loader 语义变化：`doc_id` 取值规则属于索引构建逻辑，只改代码不升版本会让旧缓存继续命中。已把 `INDEX_VERSION` 从 `bm25-4` 升到 `bm25-5` 并重建缓存（新 key `36f43c301078`）。
+  2. 第一轮根因行号原本是基线 `3af4d5c` 的行号，但链接会打开当前文件；已加说明，避免误读。
+  3. `test_retrieval_finds_gold_document_for_natural_chinese_query` 改为临时构造 KB-013，不再依赖样例知识库；这样替换 `knowledge_base/` 后跑测试也不会误报。
+  4. README 里“保留原行为”的措辞改为“接口保留，行为复用清洗与检索修复”，避免让人以为聊天链路没有受到影响。
+- 保留的判断项：
+  - `superseded_by` 缺失或指向不存在的文档时，不会形成版本链，历史检索只能按单篇文档处理；这是数据质量兜底范围，当前不强行猜测版本关系。
+  - 历史检索重点覆盖“某年某月/某年”的问法；“截至某日”“从某日起”等更复杂表述沿用 `parse_time` 的现有窗口解析，没有额外扩展。
+  - 测试已尽量改成临时构造数据；`test_health_kb_docs_counts_indexed_documents` 仍用“实际加载文档数”做比较，可随知识库替换自适应。

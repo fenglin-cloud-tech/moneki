@@ -78,8 +78,8 @@ python3 eval/run_eval.py \
 | GET | `/api/metrics/daily` | 区间逐日指标 |
 | POST | `/api/retrieve` | 纯检索，返回恰好 `top_k` 条 |
 
-另有 `POST /api/chat`、`GET /api/trace/{trace_id}`、`GET /api/data_quality`，
-不在本次评测范围内，保留原行为。
+另有 `POST /api/chat`、`GET /api/trace/{trace_id}`、`GET /api/data_quality`。
+这些接口不是本次评测重点，但会复用上面的清洗与检索修复，行为和指标口径一起生效。
 
 ## 本次修复摘要
 
